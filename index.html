@@ -266,6 +266,7 @@
       <label class="field">Custo/peça R$ <input id="cunit" type="text" inputmode="decimal" value="24"></label>
       <select class="flt" id="fSit"><option value="">Situação: todas</option></select>
       <select class="flt" id="fRec"><option value="">Recebimento: todos</option><option>Liquidado</option><option>A receber</option><option>A liberar</option></select>
+      <select class="flt" id="fMes"><option value="">Mês do pagamento: todos</option></select>
       <select class="flt" id="fPag"><option value="">Data de pagamento: todas</option></select>
       <select class="flt" id="fChk">
         <option value="">Checagem: todas</option><option value="ok">Repasse confere</option><option value="dif">Repasse diverge</option><option value="na">Sem repasse ainda</option>
@@ -393,24 +394,35 @@ function recPill(r){const s=recStatus(r);const m={'Liquidado':'p-ok','A receber'
 function chkPill(c){if(c.s==='na')return `<span class="pill p-pend">—</span>`;if(c.s==='ok')return `<span class="pill dot p-ok">✓ ${BRL(0)}</span>`;return `<span class="pill dot p-bad">${BRL(c.diff)}</span>`;}
 const money=(n,extra='')=>{const b=BRL(n);return b?`<td class="num ${extra}${n<0?' neg':''}">${b}</td>`:`<td class="num dash">—</td>`;};
 
-const fSit=document.getElementById('fSit'),fRec=document.getElementById('fRec'),fPag=document.getElementById('fPag'),fChk=document.getElementById('fChk');
+const fSit=document.getElementById('fSit'),fRec=document.getElementById('fRec'),fPag=document.getElementById('fPag'),fChk=document.getElementById('fChk'),fMes=document.getElementById('fMes');
 const toKey=d=>{const p=d.split('/');return p.length===3?p[2]+p[1]+p[0]:d;};
+const mesPag=d=>{if(!d)return '';const p=String(d).split('/');return p.length===3?p[2]+'-'+p[1]:'';};
+const MESNOME=['','jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'];
+const mesPagLabel=m=>{const a=String(m).split('-');return `${MESNOME[+a[1]]||a[1]}/${a[0]}`;};
 function buildFilters(){
   fSit.innerHTML='<option value="">Situação: todas</option>';
   [...new Set(ROWS.map(r=>r.situacao).filter(Boolean))].forEach(s=>fSit.insertAdjacentHTML('beforeend',`<option>${s}</option>`));
-  fPag.innerHTML='<option value="">Data de pagamento: todas</option>';
-  [...new Set(ROWS.map(r=>r.pagamentoReal).filter(Boolean))].sort((a,b)=>toKey(a)<toKey(b)?-1:1).forEach(d=>fPag.insertAdjacentHTML('beforeend',`<option>${d}</option>`));
-  fPag.insertAdjacentHTML('beforeend',`<option value="__none">— sem data —</option>`);
+  const cur=fMes.value;
+  const meses=[...new Set(ROWS.map(r=>mesPag(r.pagamentoReal)).filter(Boolean))].sort();
+  fMes.innerHTML='<option value="">Mês do pagamento: todos</option>'+meses.map(m=>`<option value="${m}">Mês: ${mesPagLabel(m)}</option>`).join('');
+  if([...fMes.options].some(o=>o.value===cur)) fMes.value=cur;
+  buildPagOptions();
+}
+function buildPagOptions(){
+  const vm=fMes.value, cur=fPag.value;
+  const datas=[...new Set(ROWS.map(r=>r.pagamentoReal).filter(Boolean).filter(d=>!vm||mesPag(d)===vm))].sort((a,b)=>toKey(a)<toKey(b)?-1:1);
+  fPag.innerHTML='<option value="">Data de pagamento: todas</option>'+datas.map(d=>`<option>${d}</option>`).join('')+'<option value="__none">— sem data —</option>';
+  if([...fPag.options].some(o=>o.value===cur||o.textContent===cur)) fPag.value=cur;
 }
 
 const q=document.getElementById('q'),tbody=document.getElementById('tbody'),foot=document.getElementById('foot'),count=document.getElementById('count');
 let visible=[];
 function render(){
-  const term=q.value.trim().toLowerCase(),vs=fSit.value,vr=fRec.value,vp=fPag.value,vk=fChk.value;
+  const term=q.value.trim().toLowerCase(),vs=fSit.value,vr=fRec.value,vp=fPag.value,vk=fChk.value,vm=fMes.value;
   visible=[]; tbody.innerHTML='';
   ROWS.forEach(r=>{
     const c=checar(r);
-    if(vs&&r.situacao!==vs)return; if(vr&&recStatus(r)!==vr)return;
+    if(vs&&r.situacao!==vs)return; if(vr&&recStatus(r)!==vr)return; if(vm&&mesPag(r.pagamentoReal)!==vm)return;
     if(vp){if(vp==='__none'){if(r.pagamentoReal)return;}else if(r.pagamentoReal!==vp)return;}
     if(vk&&c.s!==vk)return;
     if(term){const hay=`${r.pedido} ${r.cliente} ${r.nfe} ${r.idTiktok} ${r.demonstrativo} ${r.idPagamento}`.toLowerCase();if(!hay.includes(term))return;}
@@ -460,6 +472,7 @@ function refreshTotals(){
 }
 
 [q,fSit,fRec,fPag,fChk].forEach(e=>e.addEventListener('input',render));
+fMes.addEventListener('change',()=>{buildPagOptions();render();});
 tbody.addEventListener('input',e=>{if(!e.target.classList.contains('custo'))return;const ped=e.target.dataset.ped;const r=byPed[ped];r.custoManual=true;r.custoVal=parseNum(e.target.value);e.target.classList.add('man');paintDerived(ped);refreshTotals();});
 const aliqEl=document.getElementById('aliq');
 aliqEl.addEventListener('input',()=>{const v=parseNum(aliqEl.value);ALIQ=(v==null?0:v)/100;visible.forEach(paintDerived);refreshTotals();});
