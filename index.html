@@ -210,7 +210,7 @@
   <section class="screen" id="screen-upload">
     <p class="eyebrow">Novo fechamento</p>
     <h1>Importar vendas e repasses</h1>
-    <p class="lead">Selecione os dois arquivos do mês. O sistema lê, cruza cada pedido com o demonstrativo do TikTok e identifica a data em que o dinheiro caiu no banco. Tudo é processado no seu navegador.</p>
+    <p class="lead">Dois uploads <b>independentes</b> e que se <b>acumulam</b>: cada arquivo é salvo na base e somado aos anteriores — nada é perdido. Envie só o Bling, só o TikTok, ou os dois, em qualquer ordem e em qualquer dia. O Bling traz as vendas (cliente, NF, valor); o TikTok traz os repasses e a data em que o dinheiro caiu no banco, que são vinculados aos pedidos já salvos.</p>
     <div class="drops">
       <label class="drop" id="dropBling">
         <input type="file" accept=".csv,text/csv" hidden>
@@ -228,11 +228,15 @@
       </label>
     </div>
     <div class="actions">
-      <button class="btn primary" id="process" disabled>
+      <button class="btn primary" id="procBling" disabled>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        Processar conciliação</button>
+        Salvar vendas do Bling</button>
+      <button class="btn primary" id="procTiktok" disabled>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M12 3v12m0 0l-4-4m4 4l4-4M5 21h14" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        Salvar repasses do TikTok</button>
       <span class="msg" id="msg"></span>
     </div>
+    <p class="note" style="margin:-4px 0 0">Cada botão salva só o seu arquivo. Você não precisa enviar os dois juntos.</p>
     <div class="result" id="result">
       <div class="result-head"><h2>Resultado do fechamento</h2><span class="period" id="period">amostra de demonstração</span></div>
       <div class="tiles">
@@ -538,7 +542,12 @@ async function readIncome(file){
   const pag=pagName?XLSX.utils.sheet_to_json(fixRange(wb.Sheets[pagName]),{raw:false,defval:''}):[];
   return {num,txt,pag,detName,pagName};
 }
-function reconcile(bling,inc){
+/* Campos que vêm do TikTok (income). Tudo o mais no registro vem do Bling. */
+const TK_FIELDS=['vendasLiq','taxas','freteLiq','reembolsos','ajustes','comissaoAfil','aLiquidar','demonstrativo','idPagamento','liberacao','dataEntrega','pagamentoReal','recebimento'];
+const TK_EMPTY={vendasLiq:null,taxas:null,freteLiq:null,reembolsos:null,ajustes:null,comissaoAfil:null,aLiquidar:null,demonstrativo:'',idPagamento:'',liberacao:'',dataEntrega:'',pagamentoReal:'',recebimento:''};
+
+/* Agrega o CSV do Bling por Nº do Pedido → mapa {pedido:{...}}. */
+function blingAgg(bling){
   const B={};
   bling.forEach(r=>{
     const ped=String(r['N° do Pedido']||r['Nº do Pedido']||'').trim(); if(!ped)return;
@@ -548,6 +557,15 @@ function reconcile(bling,inc){
       bruto:0,desc:numBR(r['Desconto pedido']),qtd:0};
     B[ped].bruto+=numBR(r['Preço Total']); B[ped].qtd+=Math.round(numBR(r['Quantidade']))||0;
   });
+  return B;
+}
+/* Converte uma linha agregada do Bling nos campos de venda do registro final. */
+function salesRecord(b){
+  return {pedido:b.pedido,idTiktok:b.idTiktok,cliente:b.cliente,nfe:b.nfe,dataVenda:b.dataVenda,situacao:b.situacao,
+    estado:b.estado,cidade:b.cidade,qtd:b.qtd,faturado:round2(b.bruto-b.desc)};
+}
+/* Agrega o income do TikTok → mapa {idTiktok:{campos do TikTok}} (já com data de pagamento resolvida). */
+function tiktokAgg(inc){
   const D={};
   for(let i=0;i<inc.txt.length;i++){
     const t=inc.txt[i], n=inc.num[i]||{};
@@ -565,16 +583,19 @@ function reconcile(bling,inc){
   }
   const P={};
   inc.pag.forEach(r=>{const id=String(r['ID do pagamento']||'').trim();const d=isoBR(r['Data de início do pagamento']);if(id)P[id]=d;});
-  let matched=0;
-  const out=Object.values(B).map(b=>{
-    const d=D[b.idTiktok]||null; if(d)matched++;
-    const faturado=round2(b.bruto-b.desc);
-    return {pedido:b.pedido,idTiktok:b.idTiktok,cliente:b.cliente,nfe:b.nfe,dataVenda:b.dataVenda,situacao:b.situacao,estado:b.estado,cidade:b.cidade,qtd:b.qtd,faturado,
-      vendasLiq:d?round2(d.vendasLiq):null,taxas:d?round2(d.taxas):null,freteLiq:d?round2(d.freteLiq):null,reembolsos:d?round2(d.reembolsos):null,
-      ajustes:d?round2(d.ajustes):null,comissaoAfil:d?round2(d.comissaoAfil):null,aLiquidar:d?round2(d.aLiquidar):null,
-      demonstrativo:d?d.demonstrativo:'',idPagamento:d?d.idPagamento:'',liberacao:d?(d.liberacao||''):'',dataEntrega:d?d.dataEntrega:'',
-      pagamentoReal:(d&&d.idPagamento&&P[d.idPagamento])?P[d.idPagamento]:'',recebimento:d?'Liquidado':''};
-  });
+  const out={};
+  for(const oid in D){ const d=D[oid];
+    out[oid]={vendasLiq:round2(d.vendasLiq),taxas:round2(d.taxas),freteLiq:round2(d.freteLiq),reembolsos:round2(d.reembolsos),
+      ajustes:round2(d.ajustes),comissaoAfil:round2(d.comissaoAfil),aLiquidar:round2(d.aLiquidar),
+      demonstrativo:d.demonstrativo,idPagamento:d.idPagamento,liberacao:d.liberacao||'',dataEntrega:d.dataEntrega,
+      pagamentoReal:(d.idPagamento&&P[d.idPagamento])?P[d.idPagamento]:'',recebimento:'Liquidado'};
+  }
+  return out;
+}
+/* Conciliação em memória (modo local, sem login) — cruza os dois arquivos de uma vez. */
+function reconcile(bling,inc){
+  const B=blingAgg(bling), TK=tiktokAgg(inc); let matched=0;
+  const out=Object.values(B).map(b=>{ const d=TK[b.idTiktok]||null; if(d)matched++; return {...salesRecord(b), ...(d||TK_EMPTY)}; });
   out.sort((a,b)=>(Number(a.pedido)||0)-(Number(b.pedido)||0));
   return {rows:out,matched};
 }
@@ -591,9 +612,10 @@ function updateTiles(rows){
 }
 
 let fileBling=null,fileIncome=null;
-const msgEl=document.getElementById('msg'),procBtn=document.getElementById('process');
+const msgEl=document.getElementById('msg');
+const procBling=document.getElementById('procBling'), procTiktok=document.getElementById('procTiktok');
 function setMsg(t,cls){msgEl.className='msg'+(cls?' '+cls:'');msgEl.textContent=t||'';}
-function syncProc(){procBtn.disabled=!(fileBling&&fileIncome);}
+function syncProc(){ if(procBling)procBling.disabled=!fileBling; if(procTiktok)procTiktok.disabled=!fileIncome; }
 function wireDrop(id,inputAccept,onFile){
   const drop=document.getElementById(id),input=drop.querySelector('input'),name=drop.querySelector('.file');
   const place=name.textContent;
@@ -605,34 +627,56 @@ function wireDrop(id,inputAccept,onFile){
 wireDrop('dropBling','.csv',f=>fileBling=f);
 wireDrop('dropIncome','.xlsx',f=>fileIncome=f);
 
-procBtn.addEventListener('click',async()=>{
-  if(!fileBling||!fileIncome){setMsg('Selecione os dois arquivos.','err');return;}
-  if(!window.XLSX){setMsg('A biblioteca de leitura (.xlsx) não carregou. Recarregue a página.','err');return;}
-  const old=procBtn.innerHTML;procBtn.disabled=true;procBtn.innerHTML='<span class="mono">Processando…</span>';setMsg('Lendo e cruzando os arquivos…','work');
+/* ---- Upload 1: VENDAS DO BLING (independente) ---- */
+procBling.addEventListener('click',async()=>{
+  if(!fileBling){setMsg('Selecione o arquivo de vendas do Bling (.csv).','err');return;}
+  const old=procBling.innerHTML;procBling.disabled=true;procBling.innerHTML='<span class="mono">Salvando…</span>';setMsg('Lendo o CSV do Bling…','work');
   try{
-    const [b,inc]=await Promise.all([readBling(fileBling),readIncome(fileIncome)]);
+    const b=await readBling(fileBling);
     if(!b.length) throw new Error('o .csv do Bling veio vazio ou com cabeçalho diferente.');
     const bcols=Object.keys(b[0]||{});
     if(!(bcols.includes('N° do Pedido')||bcols.includes('Nº do Pedido')) || !bcols.includes('N° do Pedido na Loja Virtual'))
-      throw new Error('este é o export de VENDAS genérico do Bling (colunas diferentes) e não dá para conciliar. Use o "Relatório de Vendas do TikTok", que traz as colunas "N° do Pedido na Loja Virtual" e "Nº da NFe".');
-    const {rows,matched}=reconcile(b,inc);
-    if(!rows.length) throw new Error('nenhum pedido encontrado no .csv do Bling.');
+      throw new Error('este é o export de VENDAS genérico do Bling (colunas diferentes). Use o "Relatório de Vendas do TikTok", que traz "N° do Pedido na Loja Virtual" e "Nº da NFe".');
+    const B=blingAgg(b); const nped=Object.keys(B).length;
+    if(!nped) throw new Error('nenhum pedido encontrado no .csv do Bling.');
     IMPORTED=true;
-    let extra='';
-    if(matched===0) extra=' ⚠️ Nenhum pedido casou com o demonstrativo — confira se o .xlsx é o income do TikTok.';
-    else if(matched<rows.length*0.3) extra=` ⚠️ Só ${matched} pedidos casaram com o demonstrativo — verifique o arquivo.`;
     if(sb&&session){
-      const res=await mergeToBase(rows);
+      const res=await mergeBling(B);
       await loadBase();
-      setMsg(`Importado: ${res.novos} novos, ${res.atualizados} atualizados · ${matched}/${rows.length} com repasse do TikTok · base com ${ROWS.length} pedidos.`+extra, matched?'ok':'err');
+      setMsg(`✅ Bling salvo: ${res.novos} pedido(s) novo(s), ${res.atualizados} atualizado(s) · base com ${ROWS.length} pedidos. Datas de pagamento do TikTok já salvas foram mantidas.`,'ok');
     }else{
+      const rows=Object.values(B).map(x=>({...salesRecord(x),...TK_EMPTY})).sort((a,b)=>(Number(a.pedido)||0)-(Number(b.pedido)||0));
       setData(rows); updateTiles(rows);
       document.getElementById('sampletag').textContent=`${rows.length} pedidos (local — não salvo)`;
-      setMsg(`${rows.length} pedidos · ${matched}/${rows.length} com repasse do TikTok (modo local, não salvo). Entre para salvar na base.`+extra, matched?'work':'err');
+      setMsg(`${rows.length} pedidos lidos do Bling (modo local, não salvo). Entre na sua conta para salvar na base.`,'work');
     }
     show('concil');
-  }catch(e){ setMsg('Não consegui processar: '+e.message,'err'); }
-  finally{ procBtn.innerHTML=old; syncProc(); }
+  }catch(e){ setMsg('Não consegui processar o Bling: '+e.message,'err'); }
+  finally{ procBling.innerHTML=old; syncProc(); }
+});
+
+/* ---- Upload 2: REPASSES DO TIKTOK (independente) ---- */
+procTiktok.addEventListener('click',async()=>{
+  if(!fileIncome){setMsg('Selecione o arquivo de repasses do TikTok (.xlsx).','err');return;}
+  if(!window.XLSX){setMsg('A biblioteca de leitura (.xlsx) não carregou. Recarregue a página.','err');return;}
+  const old=procTiktok.innerHTML;procTiktok.disabled=true;procTiktok.innerHTML='<span class="mono">Salvando…</span>';setMsg('Lendo o income do TikTok…','work');
+  try{
+    const inc=await readIncome(fileIncome);
+    const TK=tiktokAgg(inc); const nid=Object.keys(TK).length;
+    if(!nid) throw new Error('não encontrei repasses neste arquivo. Confira se é o income do TikTok (abas de demonstrativos e pagamentos).');
+    IMPORTED=true;
+    if(sb&&session){
+      const res=await mergeTiktok(TK);
+      await loadBase();
+      const orf = res.orfaos ? ` ${res.orfaos} repasse(s) ainda sem venda no Bling foram guardados e se vinculam sozinhos quando você importar essas vendas.` : '';
+      const warn = res.casados===0 ? ' ⚠️ Nenhum repasse casou com a base — importe primeiro as vendas do Bling e envie o TikTok de novo.' : '';
+      setMsg(`✅ TikTok salvo: ${res.casados} pedido(s) receberam data de pagamento (${res.total} repasses no arquivo) · base com ${ROWS.length} pedidos.`+orf+warn, res.casados?'ok':'err');
+    }else{
+      setMsg('Entre na sua conta para salvar os repasses do TikTok — eles se vinculam às vendas do Bling já salvas na base.','work');
+    }
+    show('concil');
+  }catch(e){ setMsg('Não consegui processar o TikTok: '+e.message,'err'); }
+  finally{ procTiktok.innerHTML=old; syncProc(); }
 });
 
 /* ---------- navegação ---------- */
@@ -666,16 +710,70 @@ async function doLogin(user,pass){
   return error?error.message:null;
 }
 
-async function mergeToBase(rows){
-  const {data:ex,error:e1}=await sb.from('pedidos').select('pedido'); if(e1) throw new Error(e1.message);
-  const have=new Set((ex||[]).map(x=>x.pedido)); let novos=0,atual=0;
-  const payload=rows.map(r=>{ have.has(r.pedido)?atual++:novos++; return {pedido:r.pedido,dados:r,data_venda:r.dataVenda,data_pagamento:r.pagamentoReal,atualizado_em:new Date().toISOString()}; });
-  for(let i=0;i<payload.length;i+=500){ const {error}=await sb.from('pedidos').upsert(payload.slice(i,i+500),{onConflict:'pedido'}); if(error) throw new Error(error.message); }
-  const ds=rows.map(r=>r.dataVenda).filter(Boolean).sort((a,b)=>toKey(a)<toKey(b)?-1:1);
-  await sb.from('importacoes').insert({novos,atualizados:atual,total_arquivo:rows.length,periodo:ds.length?ds[0]+' a '+ds[ds.length-1]:''});
-  return {novos,atualizados:atual};
+/* Lê TODA a tabela pedidos em páginas de 1000 (o limite padrão do Supabase por select). */
+async function fetchAllPedidos(cols){
+  const out=[]; const page=1000; let from=0;
+  for(;;){ const {data,error}=await sb.from('pedidos').select(cols).order('pedido').range(from,from+page-1);
+    if(error) throw new Error(error.message); out.push(...(data||[])); if(!data||data.length<page) break; from+=page; }
+  return out;
 }
-async function loadBase(){ if(!sb||!session)return; const {data,error}=await sb.from('pedidos').select('dados').order('pedido'); if(error){setMsg('Erro ao carregar base: '+error.message,'err');return;} const rows=(data||[]).map(x=>x.dados); setData(rows); updateTiles(rows); document.getElementById('sampletag').textContent='base · '+rows.length+' pedidos'; }
+async function upsertChunks(payload){
+  for(let i=0;i<payload.length;i+=500){ const {error}=await sb.from('pedidos').upsert(payload.slice(i,i+500),{onConflict:'pedido'}); if(error) throw new Error(error.message); }
+}
+
+/* Salva as VENDAS do Bling, preservando os campos do TikTok já gravados em cada pedido.
+   Se existir repasse órfão (TikTok salvo antes da venda), ele é absorvido e removido. */
+async function mergeBling(B){
+  const base=await fetchAllPedidos('pedido,dados');
+  const byPed={}, orphanByTk={};
+  base.forEach(x=>{ const d=x.dados||{}; if(d._orphan){ if(d.idTiktok) orphanByTk[d.idTiktok]=x; } else { byPed[x.pedido]=d; } });
+  let novos=0,atual=0; const payload=[], dropOrphans=[]; const now=new Date().toISOString();
+  Object.keys(B).forEach(ped=>{
+    const sr=salesRecord(B[ped]); const prev=byPed[ped];
+    prev?atual++:novos++;
+    const tk={};                                     // começa do que já existe no pedido
+    if(prev) TK_FIELDS.forEach(k=>{ if(k in prev) tk[k]=prev[k]; });
+    const orph=sr.idTiktok?orphanByTk[sr.idTiktok]:null;   // ou absorve um repasse órfão
+    if(orph && orph.dados){ TK_FIELDS.forEach(k=>{ if(k in orph.dados) tk[k]=orph.dados[k]; }); dropOrphans.push(orph.pedido); }
+    const merged={...TK_EMPTY, ...tk, ...sr};
+    payload.push({pedido:ped,dados:merged,data_venda:merged.dataVenda||'',data_pagamento:merged.pagamentoReal||'',atualizado_em:now});
+  });
+  await upsertChunks(payload);
+  if(dropOrphans.length){ const {error}=await sb.from('pedidos').delete().in('pedido',dropOrphans); if(error) throw new Error(error.message); }
+  const ds=payload.map(p=>p.dados.dataVenda).filter(Boolean).sort((a,b)=>toKey(a)<toKey(b)?-1:1);
+  await sb.from('importacoes').insert({novos,atualizados:atual,total_arquivo:payload.length,periodo:'Bling'+(ds.length?' · '+ds[0]+' a '+ds[ds.length-1]:'')});
+  return {novos,atualizados:atual,total:payload.length};
+}
+
+/* Salva os REPASSES do TikTok, vinculando cada repasse ao pedido do Bling (por ID do TikTok),
+   sem tocar nos campos de venda. Repasse sem pedido correspondente fica guardado como órfão. */
+async function mergeTiktok(TK){
+  const base=await fetchAllPedidos('pedido,dados');
+  const byTk={};
+  base.forEach(x=>{ const d=x.dados||{}; if(!d._orphan && d.idTiktok) byTk[d.idTiktok]=x; });
+  let casados=0,orfaos=0; const payload=[]; const now=new Date().toISOString();
+  Object.keys(TK).forEach(tkid=>{
+    const fields=TK[tkid]; const hit=byTk[tkid];
+    if(hit){ casados++;
+      const merged={...hit.dados, ...fields};
+      payload.push({pedido:hit.pedido,dados:merged,data_venda:merged.dataVenda||'',data_pagamento:merged.pagamentoReal||'',atualizado_em:now});
+    }else{ orfaos++;
+      const merged={_orphan:true,idTiktok:tkid, ...fields};
+      payload.push({pedido:'TK:'+tkid,dados:merged,data_venda:'',data_pagamento:merged.pagamentoReal||'',atualizado_em:now});
+    }
+  });
+  await upsertChunks(payload);
+  await sb.from('importacoes').insert({novos:orfaos,atualizados:casados,total_arquivo:Object.keys(TK).length,periodo:'TikTok · repasses'});
+  return {casados,orfaos,total:Object.keys(TK).length};
+}
+
+async function loadBase(){ if(!sb||!session)return;
+  let data; try{ data=await fetchAllPedidos('dados'); }catch(e){ setMsg('Erro ao carregar base: '+e.message,'err'); return; }
+  const rows=(data||[]).map(x=>x.dados).filter(d=>d&&!d._orphan);
+  const orf=(data||[]).filter(x=>x.dados&&x.dados._orphan).length;
+  setData(rows); updateTiles(rows);
+  document.getElementById('sampletag').textContent='base · '+rows.length+' pedidos'+(orf?` · ${orf} repasse(s) aguardando venda`:'');
+}
 async function carregarHistorico(){ const box=document.getElementById('histList'); if(!box)return;
   if(!sb){box.innerHTML='<p class="note">Banco indisponível neste preview. Use o site do Vercel.</p>';return;}
   if(!session){box.innerHTML='<p class="note">Entre (botão no topo) para ver a base e as importações.</p>';return;}
