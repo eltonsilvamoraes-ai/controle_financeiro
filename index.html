@@ -157,6 +157,14 @@
   td{padding:9px 11px;border-bottom:1px solid var(--border);white-space:nowrap;vertical-align:middle}
   tbody tr:last-child td{border-bottom:0}
   tbody tr:hover td{background:var(--surface-2)}
+  tbody tr.ajuste td{background:#fff8da}
+  tbody tr.ajuste:hover td{background:#fff2bf}
+  :root[data-theme="dark"] tbody tr.ajuste td{background:#3a3315}
+  :root[data-theme="dark"] tbody tr.ajuste:hover td{background:#4a4018}
+  @media (prefers-color-scheme:dark){ :root:not([data-theme="light"]) tbody tr.ajuste td{background:#3a3315} :root:not([data-theme="light"]) tbody tr.ajuste:hover td{background:#4a4018} }
+  .devtag{font-family:var(--sans,inherit);font-size:10.5px;font-weight:600;color:#9a6b00;background:#ffe9a6;border-radius:5px;padding:1px 6px;margin-left:6px;white-space:nowrap}
+  :root[data-theme="dark"] .devtag{color:#f0c857;background:#4a3d12}
+  @media (prefers-color-scheme:dark){ :root:not([data-theme="light"]) .devtag{color:#f0c857;background:#4a3d12} }
   td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;text-align:right}
   td.ped{font-family:var(--mono);font-weight:600}
   td.id{font-family:var(--mono);font-size:11.5px;color:var(--muted)}
@@ -438,8 +446,14 @@ function render(){
     if(term){const hay=`${r.pedido} ${r.cliente} ${r.nfe} ${r.idTiktok} ${r.demonstrativo} ${r.idPagamento} ${r.tipo||''}`.toLowerCase();if(!hay.includes(term))return;}
     visible.push(r.key);
     const tr=document.createElement('tr');
-    if(r._orphan) tr.className='orphan';
-    const pedLabel = r._orphan ? `<span title="ajuste/dedução do TikTok sem pedido">⟲ ${r.tipo||'ajuste'}</span>` : r.pedido;
+    const aj=isAjuste(r);
+    if(aj) tr.className='ajuste';
+    const motivoTit=(r.motivo?('Motivo: '+r.motivo):'ajuste/dedução do TikTok');
+    const devTag = (!r._orphan && aj) ? ' <span class="devtag" title="devolução / ajuste de valores">↩ ajuste</span>' : '';
+    const pedLabel = r._orphan
+      ? `<span title="${motivoTit}">⟲ ${r.tipo||'ajuste'}${r.relPed?(' · pedido '+r.relPed):''}</span>`
+      : (r.pedido+devTag);
+    const bd=breakdown(r);
     tr.innerHTML=
       `<td class="ped">${pedLabel}</td>`+
       `<td class="id">${cell(r.idTiktok)}</td>`+
@@ -452,7 +466,8 @@ function render(){
       `<td class="mono">${cell(r.nfe)}</td>`+
       money(r.faturado,'strong')+
       `<td class="num"><input class="custo${r.custoManual?' man':''}" data-key="${r.key}" title="${r.qtd} peça(s)" inputmode="decimal" value="${fmtNum(custoOf(r))}"></td>`+
-      money(r.vendasLiq)+ money(r.taxas)+ money(r.aLiquidar)+
+      money(r.vendasLiq)+ money(r.taxas)+
+      (BRL(r.aLiquidar)?`<td class="num${r.aLiquidar<0?' neg':''}"${bd?` title="${bd}"`:''}>${BRL(r.aLiquidar)}</td>`:`<td class="num dash">—</td>`)+
       `<td class="num" id="drf-${r.key}"></td>`+
       `<td class="num" id="imp-${r.key}"></td>`+
       `<td class="num" id="luc-${r.key}"></td>`+
@@ -502,7 +517,7 @@ const cunitEl=document.getElementById('cunit');
 cunitEl.addEventListener('input',()=>{const v=parseNum(cunitEl.value);CUSTOUNIT=(v==null?0:v);
   visible.forEach(p=>{const r=byKey[p];if(!r)return;if(!r.custoManual){const inp=tbody.querySelector(`input.custo[data-key="${p}"]`);if(inp)inp.value=fmtNum(custoOf(r));}paintDerived(p);});refreshTotals();});
 
-function setData(orderRecs,orphanRecs,payouts){ ROWS=orderRecs||[]; ORPHANS=orphanRecs||[]; PAYOUTS=payouts||{}; buildLanc(); indexRows(); buildFilters(); render(); }
+function setData(orderRecs,orphanRecs,payouts){ ROWS=orderRecs||[]; ORPHANS=orphanRecs||[]; PAYOUTS=payouts||{}; resolveOrphanClients(ROWS,ORPHANS); buildLanc(); indexRows(); buildFilters(); render(); }
 
 /* ---------- PDF ---------- */
 function exportPDF(){
@@ -592,7 +607,9 @@ function tiktokParse(inc){
     const oid=String(t['ID do pedido/ajuste']||'').trim(); if(!oid)continue;
     let pid=String(t['ID do pagamento']||'').trim(); if(pid==='/'||pid==='0')pid='';
     const payKey=pid||'PEND';
-    const o=(O[oid]=O[oid]||{pays:{}});
+    const o=(O[oid]=O[oid]||{pays:{},rel:'',motivo:''});
+    if(!o.rel){const rl=String(t['ID do pedido relacionado']||'').trim();if(rl&&rl!=='/'&&rl!==oid)o.rel=rl;}
+    if(!o.motivo){const mo=String(t['Motivo do ajuste']||'').trim();if(mo&&mo!=='/')o.motivo=mo;}
     const p=(o.pays[payKey]=o.pays[payKey]||{idPagamento:pid,vendasLiq:0,taxas:0,freteLiq:0,reembolsos:0,ajustes:0,comissaoAfil:0,aLiquidar:0,demonstrativo:'',liberacao:'',dataEntrega:'',tipo:''});
     p.vendasLiq+=toN(n['Vendas líquidas dos produtos']); p.taxas+=toN(n['Taxas e impostos']);
     p.freteLiq+=toN(n['Custo líquido de frete']); p.reembolsos+=toN(n['Reembolsos de produtos']);
@@ -613,7 +630,7 @@ function tiktokParse(inc){
       ajustes:round2(p.ajustes),comissaoAfil:round2(p.comissaoAfil),aLiquidar:round2(p.aLiquidar),
       demonstrativo:p.demonstrativo,liberacao:p.liberacao||'',dataEntrega:p.dataEntrega,tipo:p.tipo
     }));
-    orders[oid]={pays:paysArr, ...aggPays(paysArr)};
+    orders[oid]={pays:paysArr, rel:O[oid].rel||'', motivo:O[oid].motivo||'', ...aggPays(paysArr)};
   }
   return {orders, payouts};
 }
@@ -635,6 +652,21 @@ function mergePays(prev,novos){
   (novos||[]).forEach(p=>{ byId[p.idPagamento||('PEND')]=p; });   // o novo substitui só aquele pagamento
   return Object.values(byId);
 }
+/* Recupera o nome do cliente dos ajustes/devoluções órfãos pelo "pedido relacionado". */
+function resolveOrphanClients(orders, orphans){
+  if(!orphans||!orphans.length) return;
+  const byTk={}; (orders||[]).forEach(o=>{ if(o.idTiktok) byTk[o.idTiktok]=o; });
+  orphans.forEach(x=>{ const ref=x.rel&&byTk[x.rel]; if(ref){ x.cliente=ref.cliente||x.cliente||''; x._relPed=ref.pedido||''; x.nfe=x.nfe||ref.nfe||''; x.estado=x.estado||ref.estado||''; x.cidade=x.cidade||ref.cidade||''; } });
+}
+/* Um lançamento é destaque (ajuste/devolução) se é órfão, tem valor negativo, ou o tipo indica estorno. */
+function isAjuste(r){ return (r.aLiquidar!=null && r.aLiquidar<0) || /reembolso|dedu|ajuste|devol|saldo|estorno/i.test(r.tipo||''); }
+/* Detalhamento do repasse (prévia do pop-up futuro): quebra o 'a liquidar' em componentes. */
+function breakdown(r){
+  const parts=[]; const add=(lbl,v)=>{ if(v!=null&&Math.abs(v)>=0.005) parts.push(`${lbl}: ${BRL(v)}`); };
+  add('Vendas líquidas',r.vendasLiq); add('Taxas/comissão',r.taxas); add('Frete',r.freteLiq);
+  add('Comissão afiliado',r.comissaoAfil); add('Reembolso (devolução)',r.reembolsos); add('Ajuste',r.ajustes);
+  const tot=parts.length?` = ${BRL(r.aLiquidar)}`:''; return (parts.join('  ·  ')+tot).trim();
+}
 /* Transforma um registro (pedido com pays[], ou órfão de ajuste) em 1+ LANÇAMENTOS para a Conciliação. */
 function flattenLanc(rec){
   let pays=rec.pays||[];
@@ -645,7 +677,8 @@ function flattenLanc(rec){
   }
   const ped=rec.pedido||('TK:'+(rec.idTiktok||''));
   const base={pedido:ped, idTiktok:rec.idTiktok||'', cliente:rec.cliente||'', nfe:rec.nfe||'', dataVenda:rec.dataVenda||'',
-    situacao:rec.situacao||(rec._orphan?'Ajuste':''), estado:rec.estado||'', cidade:rec.cidade||'', _orphan:!!rec._orphan};
+    situacao:rec.situacao||(rec._orphan?'Ajuste':''), estado:rec.estado||'', cidade:rec.cidade||'', _orphan:!!rec._orphan,
+    motivo:rec.motivo||'', relPed:rec._relPed||''};
   if(!pays.length){
     return [{...base, ...TK_EMPTY, pays:undefined, key:ped, faturado:rec.faturado!=null?rec.faturado:null, qtd:rec.qtd||0,
       idPagamento:rec.idPagamento||'', demonstrativo:rec.demonstrativo||'', dataEntrega:rec.dataEntrega||'', liberacao:rec.liberacao||'',
@@ -667,6 +700,7 @@ function reconcile(bling,inc){
     orderRecs.push({...salesRecord(b), ...(o||TK_EMPTY)}); });
   orderRecs.sort((a,b)=>(Number(a.pedido)||0)-(Number(b.pedido)||0));
   const orphanRecs=Object.keys(orders).filter(oid=>!used[oid]).map(oid=>({_orphan:true,idTiktok:oid, ...orders[oid]}));
+  resolveOrphanClients(orderRecs, orphanRecs);
   return {orderRecs,orphanRecs,payouts,matched,total:orderRecs.length};
 }
 function updateTiles(rows){
@@ -834,7 +868,7 @@ async function mergeTiktok(parsed){
     }else{ orfaos++;
       const prev=orphanRows[oid];
       const pays=mergePays((prev&&prev.dados&&prev.dados.pays)||[], o.pays);
-      const merged={_orphan:true,idTiktok:oid, pays, ...aggPays(pays)};
+      const merged={_orphan:true,idTiktok:oid, rel:o.rel||'', motivo:o.motivo||'', pays, ...aggPays(pays)};
       payload.push({pedido:'TK:'+oid,dados:merged,data_venda:'',data_pagamento:merged.pagamentoReal||'',atualizado_em:now});
     }
   });
