@@ -646,7 +646,7 @@ function tiktokParse(inc){
 function aggPays(pays){
   pays=pays||[];
   const sum=k=>round2(pays.reduce((a,p)=>a+(p[k]||0),0));
-  let pri=null; pays.forEach(p=>{ if(!pri||Math.abs(p.aLiquidar)>Math.abs(pri.aLiquidar)) pri=p; });
+  let pri=null; pays.forEach(p=>{ if(!pri||(p.aLiquidar||0)>(pri.aLiquidar||0)) pri=p; });
   const dated=pays.filter(p=>p.pagamentoReal).sort((a,b)=>toKey(a.pagamentoReal)<toKey(b.pagamentoReal)?-1:1);
   return {vendasLiq:pays.length?sum('vendasLiq'):null, taxas:pays.length?sum('taxas'):null, freteLiq:pays.length?sum('freteLiq'):null,
     reembolsos:pays.length?sum('reembolsos'):null, ajustes:pays.length?sum('ajustes'):null, comissaoAfil:pays.length?sum('comissaoAfil'):null,
@@ -692,7 +692,7 @@ function flattenLanc(rec){
       idPagamento:rec.idPagamento||'', demonstrativo:rec.demonstrativo||'', dataEntrega:rec.dataEntrega||'', liberacao:rec.liberacao||'',
       pagamentoReal:'', recebimento:'', tipo:'', _primary:true, custoManual:false, custoVal:null}];
   }
-  let pi=0; pays.forEach((p,i)=>{ if(Math.abs(p.aLiquidar)>Math.abs(pays[pi].aLiquidar)) pi=i; });
+  let pi=0; pays.forEach((p,i)=>{ if((p.aLiquidar||0)>(pays[pi].aLiquidar||0)) pi=i; });  // nota fica na linha do RECEBIMENTO (maior valor positivo), não na devolução
   return pays.map((p,i)=>({...base,
     faturado:i===pi?(rec.faturado!=null?rec.faturado:null):null, qtd:i===pi?(rec.qtd||0):0,
     idPagamento:p.idPagamento, demonstrativo:p.demonstrativo, dataEntrega:p.dataEntrega||rec.dataEntrega||'',
